@@ -1,0 +1,6 @@
+- [x] Add an edit/update flow that reuses the existing form and validation.
+- [x] Add confirmed deletion and persist changes through the existing storage file.
+- [x] Verify edit, cancel, validation, and delete confirmation behaviors.
+- [ ] Add month selection, monthly totals, category breakdown, and filtered list.
+- [ ] Add responsive category and daily-spending charts with requested highlights.
+- [ ] Verify empty months, data updates, and the 360px layout.
