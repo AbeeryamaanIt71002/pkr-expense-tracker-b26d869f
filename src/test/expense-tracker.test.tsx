@@ -18,7 +18,8 @@ function openTracker() {
 
 function expectMonthlyTotal(amount: string) {
   const summary = screen.getByRole("region", { name: "Monthly summary" });
-  expect(within(summary).getByText(`PKR ${amount}`, { selector: "p" })).toBeInTheDocument();
+  const expenses = within(summary).getByText("Total Expenses").nextElementSibling;
+  expect(expenses).toHaveTextContent(`PKR ${amount}`);
 }
 
 function fillExpense({
@@ -110,7 +111,7 @@ describe("Expense Tracker", () => {
     submitExpense();
 
     expect(loadExpenses()).toEqual([
-      { id: expect.any(Number), amount: 125, category: "Food", date: "2025-03-09", note: "Lunch" },
+      { id: expect.any(Number), type: "expense", amount: 125, category: "Food", date: "2025-03-09", note: "Lunch" },
     ]);
 
     tracker.unmount();
@@ -161,19 +162,19 @@ describe("Expense Tracker", () => {
 
     const summary = screen.getByRole("region", { name: "Monthly summary" });
     const categoryList = within(summary).getByRole("list", { name: "Category totals" });
-    expectMonthlyTotal("375.00");
-    expect(within(categoryList).getByText("PKR 125.00")).toBeInTheDocument();
-    expect(within(categoryList).getByText("PKR 250.00")).toBeInTheDocument();
+    expectMonthlyTotal("375");
+    expect(within(categoryList).getByText("PKR 125")).toBeInTheDocument();
+    expect(within(categoryList).getByText("PKR 250")).toBeInTheDocument();
     expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(3);
     expect(screen.queryByText("April book")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Month"), { target: { value: "2025-04" } });
-    expectMonthlyTotal("400.00");
+    expectMonthlyTotal("400");
     expect(screen.getByText("April book")).toBeInTheDocument();
     expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(2);
 
     fireEvent.change(screen.getByLabelText("Month"), { target: { value: "2025-05" } });
-    expectMonthlyTotal("0.00");
+    expectMonthlyTotal("0");
     expect(
       screen.queryByRole("img", { name: "Spending by category chart" }),
     ).not.toBeInTheDocument();
@@ -184,13 +185,13 @@ describe("Expense Tracker", () => {
     openTracker();
     fillExpense({ amount: "125" });
     submitExpense();
-    expectMonthlyTotal("125.00");
+    expectMonthlyTotal("125");
 
     const row = within(screen.getByRole("table")).getByRole("row", { name: /Lunch/ });
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
     fillExpense({ amount: "350" });
     submitExpense();
-    expectMonthlyTotal("350.00");
+    expectMonthlyTotal("350");
 
     const updatedRow = within(screen.getByRole("table")).getByRole("row", { name: /Lunch/ });
     fireEvent.click(within(updatedRow).getByRole("button", { name: "Delete" }));
@@ -198,7 +199,7 @@ describe("Expense Tracker", () => {
       within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }),
     );
 
-    expectMonthlyTotal("0.00");
+    expectMonthlyTotal("0");
     expect(
       screen.queryByRole("img", { name: "Spending by category chart" }),
     ).not.toBeInTheDocument();
@@ -225,6 +226,7 @@ describe("Expense Tracker", () => {
     expect(loadExpenses()).toEqual([
       {
         id: original.id,
+        type: "expense",
         amount: 350,
         category: "Bills",
         date: "2025-03-10",
@@ -284,5 +286,42 @@ describe("Expense Tracker", () => {
 
     expect(loadExpenses()).toHaveLength(0);
     expect(screen.queryByText("Lunch")).not.toBeInTheDocument();
+  });
+
+  it("rejects amounts above 1,000,000 PKR with the range message", () => {
+    openTracker();
+    fillExpense({ amount: "1000001" });
+    submitExpense();
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Amount must be between 1 and 1,000,000 PKR");
+    expect(loadExpenses()).toHaveLength(0);
+
+    fillExpense({ amount: "1000000" });
+    submitExpense();
+    expect(loadExpenses()).toHaveLength(1);
+  });
+
+  it("shows income, expenses and balance, keeping income out of category totals", () => {
+    openTracker();
+    fireEvent.change(screen.getByLabelText("Type"), { target: { value: "income" } });
+    fillExpense({ amount: "50000", category: "Salary", note: "Pay" });
+    submitExpense();
+    fillExpense({ amount: "12500" });
+    submitExpense();
+
+    const summary = screen.getByRole("region", { name: "Monthly summary" });
+    expect(within(summary).getByText("Total Income").nextElementSibling).toHaveTextContent("PKR 50,000");
+    expectMonthlyTotal("12,500");
+    expect(within(summary).getByText("Balance").nextElementSibling).toHaveTextContent("PKR 37,500");
+    expect(loadExpenses().map((record) => record.type)).toEqual(["income", "expense"]);
+  });
+
+  it("treats old records without a type as expenses", () => {
+    saveExpenses([{ id: 1, amount: 300, category: "Food", date: "2025-03-02", note: "Old" }]);
+    openTracker();
+
+    expectMonthlyTotal("300");
+    const row = within(screen.getByRole("table")).getByRole("row", { name: /Old/ });
+    expect(row).toHaveTextContent("Expense");
   });
 });

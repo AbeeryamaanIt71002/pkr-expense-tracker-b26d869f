@@ -19,12 +19,17 @@ import { CartesianGrid, Cell, Dot, Line, LineChart, Pie, PieChart, XAxis, YAxis 
 
 const categories = ["Food", "Transport", "Education", "Bills", "Shopping", "Other"] as const;
 
+// Income has its own categories; expense categories stay the same.
+const incomeCategories = ["Salary", "Pocket Money", "Gift", "Other Income"] as const;
+
 type Category = (typeof categories)[number];
+type RecordType = "expense" | "income";
 
 type Expense = {
   id: number;
+  type: RecordType;
   amount: number;
-  category: Category;
+  category: string;
   date: string;
   note: string;
 };
@@ -81,7 +86,10 @@ function Index() {
   const [expenseToDelete, setExpenseToDelete] = useState<Expense | null>(null);
 
   useEffect(() => {
-    setExpenses(loadExpenses());
+    // Old records saved without a type are treated as expenses.
+    setExpenses(
+      loadExpenses().map((record) => ({ ...record, type: record.type === "income" ? "income" : "expense" })),
+    );
     setSelectedMonth(getCurrentMonth());
     setIsLoaded(true);
   }, []);
@@ -90,17 +98,27 @@ function Index() {
     if (isLoaded) saveExpenses(expenses);
   }, [expenses, isLoaded]);
 
-  const monthlyExpenses = useMemo(
+  // All records (income and expense) in the selected month, for the table.
+  const monthlyRecords = useMemo(
     () => expenses.filter((expense) => expense.date.slice(0, 7) === selectedMonth),
     [expenses, selectedMonth],
   );
 
+  // Charts and category totals use expenses only.
+  const monthlyExpenses = useMemo(
+    () => monthlyRecords.filter((record) => record.type === "expense"),
+    [monthlyRecords],
+  );
+
   const newestFirst = useMemo(
-    () => [...monthlyExpenses].sort((first, second) => second.date.localeCompare(first.date)),
-    [monthlyExpenses],
+    () => [...monthlyRecords].sort((first, second) => second.date.localeCompare(first.date)),
+    [monthlyRecords],
   );
 
   const totalThisMonth = monthlyExpenses.reduce((total, expense) => total + expense.amount, 0);
+  const totalIncome = monthlyRecords
+    .filter((record) => record.type === "income")
+    .reduce((total, record) => total + record.amount, 0);
 
   const categoryTotals = useMemo(() => {
     const totals = categories.map((category) => ({
@@ -128,15 +146,16 @@ function Index() {
   const dailyTotals = useMemo(() => {
     const totalsByDay = new Map<number, number>();
     monthlyExpenses.forEach((expense) => {
-      const day = Number(expense.date.slice(-2));
+      // Split "YYYY-MM-DD" instead of using new Date() to avoid timezone shifts.
+      const day = Number(expense.date.split("-")[2]);
       totalsByDay.set(day, (totalsByDay.get(day) ?? 0) + expense.amount);
     });
 
-    return Array.from({ length: 31 }, (_, index) => ({
+    return Array.from({ length: getDaysInMonth(selectedMonth) }, (_, index) => ({
       day: index + 1,
       amount: totalsByDay.get(index + 1) ?? 0,
     }));
-  }, [monthlyExpenses]);
+  }, [monthlyExpenses, selectedMonth]);
 
   const highestDailyAmount = Math.max(0, ...dailyTotals.map((entry) => entry.amount));
   const highestDays = dailyTotals
@@ -200,6 +219,7 @@ function Index() {
             month={selectedMonth}
             onMonthChange={setSelectedMonth}
             total={totalThisMonth}
+            totalIncome={totalIncome}
           />
           {hasMonthlyExpenses && (
             <DailySpendingChart data={dailyTotals} highestDays={highestDays} />
@@ -252,12 +272,14 @@ function MonthlySummary({
   month,
   onMonthChange,
   total,
+  totalIncome,
 }: {
   categoryTotals: CategoryTotal[];
   hasExpenses: boolean;
   month: string;
   onMonthChange: (month: string) => void;
   total: number;
+  totalIncome: number;
 }) {
   return (
     <section
@@ -284,8 +306,24 @@ function MonthlySummary({
 
       <div className="grid gap-6 p-5 sm:p-6 md:grid-cols-2">
         <div className="min-w-0">
-          <p className="text-sm text-muted-foreground">Total this month</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">PKR {formatAmount(total)}</p>
+          <dl className="grid grid-cols-3 gap-3">
+            <div className="min-w-0">
+              <dt className="text-sm text-muted-foreground">Total Income</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums text-green-600">
+                PKR {formatAmount(totalIncome)}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-sm text-muted-foreground">Total Expenses</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums">PKR {formatAmount(total)}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-sm text-muted-foreground">Balance</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums">
+                PKR {formatAmount(totalIncome - total)}
+              </dd>
+            </div>
+          </dl>
 
           <div className="mt-6 border-t border-border pt-5">
             <h3 className="text-sm font-semibold">Spending per category</h3>
@@ -402,9 +440,11 @@ function DailySpendingChart({ data, highestDays }: { data: DailyTotal[]; highest
             allowDecimals={false}
             axisLine={false}
             dataKey="day"
-            domain={[1, 31]}
+            domain={[1, data.length]}
+            interval={0}
+            tick={{ fontSize: 10 }}
             tickLine={false}
-            ticks={[1, 5, 10, 15, 20, 25, 31]}
+            ticks={data.map((entry) => entry.day)}
             tickMargin={8}
             type="number"
           />
@@ -419,9 +459,10 @@ function DailySpendingChart({ data, highestDays }: { data: DailyTotal[]; highest
           <ChartTooltip
             content={
               <ChartTooltipContent
-                formatter={(value) => (
-                  <span className="font-medium tabular-nums text-foreground">
-                    PKR {formatAmount(Number(value))}
+                formatter={(value, _name, item) => (
+                  <span className="tabular-nums text-foreground">
+                    Day {(item.payload as DailyTotal).day}:{" "}
+                    <span className="font-medium">PKR {formatAmount(Number(value))}</span>
                   </span>
                 )}
                 hideLabel
@@ -438,7 +479,7 @@ function DailySpendingChart({ data, highestDays }: { data: DailyTotal[]; highest
               return (
                 <Dot
                   {...props}
-                  fill={isHighest ? "var(--chart-highlight)" : "var(--chart-1)"}
+                  fill={isHighest ? "#f87171" : "#3b82f6"}
                   r={4}
                   stroke="var(--card)"
                   strokeWidth={2}
@@ -446,7 +487,7 @@ function DailySpendingChart({ data, highestDays }: { data: DailyTotal[]; highest
               );
             }}
             isAnimationActive={false}
-            stroke="var(--chart-1)"
+            stroke="#3b82f6"
             strokeWidth={2}
             type="monotone"
           />
@@ -468,6 +509,9 @@ function AddExpenseForm({
   onUpdate: (expense: Expense) => void;
 }) {
   const [error, setError] = useState("");
+  // Type decides which category list is shown.
+  const [recordType, setRecordType] = useState<RecordType>(editingExpense?.type ?? "expense");
+  const categoryOptions: readonly string[] = recordType === "income" ? incomeCategories : categories;
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -478,12 +522,13 @@ function AddExpenseForm({
     const dateValue = values.get("date");
     const noteValue = values.get("note");
 
-    if (!Number.isFinite(amountValue) || amountValue <= 0) {
-      setError("Enter an amount greater than 0.");
+    // Amount must be more than 0 and at most 1,000,000 PKR.
+    if (!Number.isFinite(amountValue) || amountValue <= 0 || amountValue > 1_000_000) {
+      setError("Amount must be between 1 and 1,000,000 PKR");
       return;
     }
 
-    if (typeof categoryValue !== "string" || !isCategory(categoryValue)) {
+    if (typeof categoryValue !== "string" || !categoryOptions.includes(categoryValue)) {
       setError("Choose a category from the list.");
       return;
     }
@@ -499,6 +544,7 @@ function AddExpenseForm({
     }
 
     const updatedValues = {
+      type: recordType,
       amount: amountValue,
       category: categoryValue,
       date: dateValue,
@@ -509,6 +555,7 @@ function AddExpenseForm({
     else onAdd(updatedValues);
     setError("");
     form.reset();
+    setRecordType("expense");
   }
 
   return (
@@ -519,6 +566,22 @@ function AddExpenseForm({
         noValidate
         onSubmit={handleSubmit}
       >
+        <div className="space-y-2">
+          <label className="block text-sm font-medium" htmlFor="type">
+            Type
+          </label>
+          <select
+            className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
+            id="type"
+            name="type"
+            onChange={(event) => setRecordType(event.currentTarget.value as RecordType)}
+            value={recordType}
+          >
+            <option value="expense">Expense</option>
+            <option value="income">Income</option>
+          </select>
+        </div>
+
         <div className="space-y-2">
           <label className="block text-sm font-medium" htmlFor="amount">
             Amount (PKR)
@@ -542,12 +605,13 @@ function AddExpenseForm({
           </label>
           <select
             className="h-11 w-full rounded-md border border-input bg-background px-3 text-sm outline-none transition focus-visible:ring-2 focus-visible:ring-ring"
-            defaultValue={editingExpense?.category ?? "Food"}
+            defaultValue={editingExpense?.category ?? categoryOptions[0]}
             id="category"
+            key={recordType}
             name="category"
             required
           >
-            {categories.map((category) => (
+            {categoryOptions.map((category) => (
               <option key={category} value={category}>
                 {category}
               </option>
@@ -629,6 +693,9 @@ function ExpenseTable({
               Date
             </th>
             <th className="px-4 py-3.5 font-medium" scope="col">
+              Type
+            </th>
+            <th className="px-4 py-3.5 font-medium" scope="col">
               Category
             </th>
             <th className="px-4 py-3.5 font-medium" scope="col">
@@ -645,7 +712,7 @@ function ExpenseTable({
         <tbody className="divide-y divide-border">
           {expenses.length === 0 ? (
             <tr>
-              <td className="px-5 py-12 text-center text-muted-foreground sm:px-6" colSpan={5}>
+              <td className="px-5 py-12 text-center text-muted-foreground sm:px-6" colSpan={6}>
                 No expenses yet
               </td>
             </tr>
@@ -653,11 +720,16 @@ function ExpenseTable({
             expenses.map((expense) => (
               <tr className="text-foreground" key={expense.id}>
                 <td className="whitespace-nowrap px-5 py-4 sm:px-6">{formatDate(expense.date)}</td>
+                <td className="px-4 py-4">{expense.type === "income" ? "Income" : "Expense"}</td>
                 <td className="px-4 py-4">{expense.category}</td>
                 <td className="max-w-56 truncate px-4 py-4 text-muted-foreground">
                   {expense.note || "—"}
                 </td>
-                <td className="whitespace-nowrap px-5 py-4 text-right font-medium tabular-nums sm:px-6">
+                <td
+                  className={`whitespace-nowrap px-5 py-4 text-right font-medium tabular-nums sm:px-6 ${
+                    expense.type === "income" ? "text-green-600" : ""
+                  }`}
+                >
                   PKR {formatAmount(expense.amount)}
                 </td>
                 <td className="px-4 py-4 sm:px-6">
@@ -689,15 +761,16 @@ function ExpenseTable({
   );
 }
 
-function isCategory(value: string): value is Category {
-  return categories.some((category) => category === value);
+// Thousands separators, e.g. 12,500 (decimals only when present).
+function formatAmount(amount: number) {
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(amount);
 }
 
-function formatAmount(amount: number) {
-  return new Intl.NumberFormat("en-PK", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount);
+// Number of days in a "YYYY-MM" month, parsed by splitting the string.
+function getDaysInMonth(month: string) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  if (!year || !monthNumber) return 31;
+  return new Date(year, monthNumber, 0).getDate();
 }
 
 function getCurrentMonth() {
